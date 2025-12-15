@@ -36,9 +36,8 @@ def find_tif_files(input_directory: str) -> List[str]:
 
 def find_motion_file(tif_filepath: str) -> Optional[str]:
     """
-    Find corresponding motion file for a .tif file.
-    Motion file is expected to be in a 'logs' subdirectory with the same base name
-    but with '.motions.hdf5' extension instead of '.tif'.
+    Find corresponding motion file for a .tif file using a recursive search.
+    This handles cases where the motion folder is nested (e.g., inside a timestamp folder).
     
     Args:
         tif_filepath (str): Path to the .tif file
@@ -47,20 +46,38 @@ def find_motion_file(tif_filepath: str) -> Optional[str]:
         Optional[str]: Path to the motion file if found, None otherwise
     """
     tif_path = Path(tif_filepath)
-    
-    # Get the base name without extension
     base_name = tif_path.stem
+    parent_dir = tif_path.parent
+
+    # 1. Define the target filename we are looking for
+    #    (Assumes standard naming: imagename.motions.hdf5)
+    target_filename = f"{base_name}.motions.hdf5"
+
+    # 2. Fast check: Look in standard 'motions' or 'logs' folders adjacent to the TIF
+    common_locations = [
+        parent_dir / "motions" / target_filename,
+        parent_dir / "logs" / target_filename,
+        parent_dir / target_filename 
+    ]
     
-    # Look for logs subdirectory in the same directory as the .tif file
-    logs_dir = tif_path.parent / "logs"
-    
-    # Construct expected motion file path
-    motion_file = logs_dir / f"{base_name}.motions.hdf5"
-    
-    if motion_file.exists():
-        return str(motion_file)
-    else:
-        return None
+    for loc in common_locations:
+        if loc.exists():
+            return str(loc)
+
+    # 3. Robust check: Recursively search all subdirectories for the file
+    #    This catches your case: .../timestamp/motions/file.motions.hdf5
+    try:
+        # rglob searches recursively down the tree
+        found_files = list(parent_dir.rglob(target_filename))
+        
+        if found_files:
+            # Return the first match found
+            return str(found_files[0])
+            
+    except Exception as e:
+        print(f"Warning: Error searching for motion file: {e}")
+
+    return None
 
 
 def get_valid_file_pairs(input_directory: str) -> List[Tuple[str, str]]:
