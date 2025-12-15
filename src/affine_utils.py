@@ -1,68 +1,85 @@
 import numpy as np
 import math
-import matplotlib.pyplot as plt
-import tifffile
-import h5py
+import rasterio
+from rasterio.transform import Affine
 
-def make_scaled_affine(A, goal_resolution_m=1.0):
-    resolution_m = get_affine_resolution(A)
-    ratio = get_ratio(goal_resolution_m, resolution_m)
-    Aout = scale_affine(A, ratio)
-    Aout = shift_affine_after_scaling(Aout, A, ratio)
-    return Aout
-
-def get_ratio(goal_resolution_m, resolution_m):
-    return goal_resolution_m / resolution_m
-
-def scale_affine(A, ratio):
-    A = A.copy()
-    # MATLAB: A([1,2,5,6]) = A([1,2,5,6]) * ratio;
-    # In Python, flatten and index, or use 2D indices:
-    A[0,0] *= ratio
-    A[0,1] *= ratio
-    A[1,0] *= ratio
-    A[1,1] *= ratio
-    return A
-
-def shift_affine_after_scaling(A2, A1, ratio):
-    # delX = (ratio-1) * (A1(1,1) + A1(1,2));
-    # delY = (ratio-1) * (A1(2,1) + A1(2,2));
-    delX = (ratio - 1) * (A1[0,0] + A1[1,0])
-    delY = (ratio - 1) * (A1[0,1] + A1[1,1])
-    A2 = A2.copy()
-    A2[3,0] = A1[3,0] + delX
-    A2[3,1] = A1[3,1] + delY
-    return A2
-
-def get_affine_resolution(A):
-    print(A)
-    dLat, dLon = dLL(A[1,3])
-    delLon = A[0,0] + A[1,0]
-    delLat = A[0,1] + A[1,1]
-    delN = delLat / dLat
-    delE = delLon / dLon
-    resolution_m = math.sqrt(delN**2 + delE**2) * math.sqrt(2)/2
-    resolution_m = round(resolution_m * 1000) / 1000
-    return resolution_m
-
-def dLL(lat0_deg):
-    # h_sin  = @(x) sind(x/2).^2;
-    # ah_sin = @(x) 2*asind(sqrt(x));
-    R = 6371e3
-    dLat_deg = 1/R * 180 / math.pi
-    h_sin = math.sin(1/(2*R))**2
+def d_ll(lat0_deg):
+    """
+    Calculate degrees per meter for Latitude and Longitude at a specific latitude.
+    Used for converting meters to degrees.
+    """
+    R = 6371e3  # Average Earth radius in meters
+    
+    # Latitude: 1 deg = 1/R * 180/pi
+    d_lat_deg = (1 / R) * (180 / np.pi)
+    
+    # Longitude: derive from Haversine/geometric approximation
+    # h_sin = sin(x/2)^2
+    h_sin = math.sin(1 / (2 * R)) ** 2
     cos_lat = math.cos(math.radians(lat0_deg))
-    ah_sin = 2 * math.degrees(math.asin(math.sqrt(h_sin / (cos_lat**2))))
-    dLon_deg = ah_sin
-    return dLat_deg, dLon_deg
+    
+    # Avoid division by zero at poles
+    if abs(cos_lat) < 1e-10:
+        d_lon_deg = 0
+    else:
+        ah_sin = 2 * math.degrees(math.asin(math.sqrt(h_sin / (cos_lat ** 2))))
+        d_lon_deg = ah_sin
+        
+    return d_lat_deg, d_lon_deg
 
-def imread_with_geotiff_info(src):
+def get_affine_resolution(affine_matrix):
     """
-    Reads a GeoTIFF file and returns its metadata, image array, and colormap (if any).
-    Prints all metadata keys and their types.
+    Extract resolution (in meters) from a 4x4 or 3x3 Affine matrix.
     """
-    import tifffile
+    # Extract rotation/scale components
+    # A is usually 4x4 in your code, but rasterio uses 6-element tuples
+    if isinstance(affine_matrix, (list, tuple)) and len(affine_matrix) == 6:
+        # standard rasterio transform
+        a, b, c, d, e, f = affine_matrix
+        # 3,1 is not directly available in 6-param, we assume middle latitude from f (y-coord) roughly
+        lat0 = f 
+    else:
+        # Assuming 4x4 numpy array as per your legacy code
+        # [0,0] = scale x, [1,1] = scale y (usually negative)
+        # [3,1] = Reference Latitude (y-offset)
+        a = affine_matrix[0,0]
+        e = affine_matrix[1,1] # y scale
+        lat0 = affine_matrix[3,1]
 
-    with tifffile.TiffFile(src) as tif:
-        info = {tag.name: tag.value for tag in tif.pages[0].tags.values()}
-    return info
+    d_lat, d_lon = d_ll(lat0)
+
+    # Convert degrees to meters
+    # This assumes the affine is in DEGREES
+    del_lon = a # deg/pixel
+    del_lat = e # deg/pixel
+
+    del_n = del_lat / d_lat
+    del_e = del_lon / d_lon
+
+    resolution_m = math.sqrt(del_n**2 + del_e**2) * math.sqrt(2)/2
+    return round(resolution_m, 4)
+
+def save_geotiff(filename, data, transform, crs=None, nodata=None):
+    """
+    Standardized saver using Rasterio.
+    """
+    height, width = data.shape
+    
+    # Ensure directory exists
+    import os
+    os.makedirs(os.path.dirname(os.path.abspath(filename)), exist_ok=True)
+
+    with rasterio.open(
+        filename,
+        'w',
+        driver='GTiff',
+        height=height,
+        width=width,
+        count=1,
+        dtype=data.dtype,
+        crs=crs,
+        transform=transform,
+        nodata=nodata,
+        compress='lzw'
+    ) as dst:
+        dst.write(data, 1)
